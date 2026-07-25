@@ -4,6 +4,9 @@
 
 
 ## Created Addon to search orphan files leftover in Godot projects
+
+https://github.com/Dr4kzor/Godot-Orphan-Finder
+
 ![OrphanFile](Screenshot_20260725-011747_Termux_X11.png)
 We do a tree traversal starting from main scene and so on... addons and autoloaded scripts should be also acounted for and fully explored.
 Double clicking on the files shown will show them on the editor
