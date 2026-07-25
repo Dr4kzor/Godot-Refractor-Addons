@@ -18,7 +18,7 @@ func _init() -> void:
 	custom_minimum_size = Vector2(0, PANEL_MIN_HEIGHT)
 
 	var hint := Label.new()
-	hint.text = "Reports files with no found reference by path, UID, class_name, or bare filename. REPORT ONLY -- nothing is ever moved or deleted automatically. Can't detect dynamically-built paths, e.g. load(\"res://%s.tscn\" % some_var)."
+	hint.text = "Traverses from the main scene, autoloads, and enabled plugins, following every reference. Files never reached are reported as orphans. REPORT ONLY -- nothing is moved or deleted. Runtime-built paths (e.g. load(\"res://levels/\" + name)) can't be seen, so verify before deleting."
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD
 	hint.modulate = Color(1, 1, 1, 0.7)
 	add_child(hint)
@@ -48,12 +48,12 @@ func _init() -> void:
 	_tree.column_titles_visible = true
 	_tree.set_column_title(0, "File")
 	_tree.set_column_title(1, "Size")
-	_tree.set_column_title(2, "Status")
+	_tree.set_column_title(2, "Detail")
 	_tree.set_column_expand(0, true)
-	_tree.set_column_expand(1, false)
+	_tree.set_column_expand(1, true)
 	_tree.set_column_custom_minimum_width(1, 80)
 	_tree.set_column_expand(2, false)
-	_tree.set_column_custom_minimum_width(2, 260)
+	_tree.set_column_custom_minimum_width(2, 280)
 	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_tree.hide_root = true
 	_tree.item_activated.connect(_on_item_activated)
@@ -67,7 +67,7 @@ func start_scan() -> void:
 	_scan_button.disabled = true
 	_progress_bar.visible = true
 	_progress_bar.value = 0
-	_status_label.text = "Scanning..."
+	_status_label.text = "Starting..."
 	_tree.clear()
 
 	var result: Dictionary = await OrphanScanner.scan_async(
@@ -83,69 +83,154 @@ func start_scan() -> void:
 
 func _on_progress(phase: String, done: int, total: int) -> void:
 	match phase:
-		"collecting":
+		"inventory":
 			_progress_bar.value = 0
-			_status_label.text = "Collecting files... %d found so far" % done
-		"caching":
+			_status_label.text = "1/4 Building file inventory... %d found" % done
+		"reading":
 			_progress_bar.value = 0.0 if total <= 0 else (float(done) / float(total)) * 100.0
-			_status_label.text = "Reading file contents... %d / %d" % [done, total]
-		"identifying":
+			_status_label.text = "2/4 Reading file contents... %d / %d" % [done, total]
+		"indexing":
 			_progress_bar.value = 0.0 if total <= 0 else (float(done) / float(total)) * 100.0
-			_status_label.text = "Analyzing candidates (uid/class_name)... %d / %d" % [done, total]
-		"scanning":
-			_progress_bar.value = 0.0 if total <= 0 else (float(done) / float(total)) * 100.0
-			_status_label.text = "Cross-checking references... %d / %d text files" % [done, total]
+			_status_label.text = "3/4 Indexing UIDs and class names... %d / %d" % [done, total]
+		"traversing":
+			_status_label.text = "4/4 Following references from entry points... %d file(s) reached" % done
 		_:
-			_status_label.text = "Scanning... (%s)" % phase
+			_status_label.text = "Working... (%s)" % phase
 
 
 func _populate(result: Dictionary) -> void:
 	_tree.clear()
 	var root := _tree.create_item()
 
-	var orphans: Array = result["orphans"]
-	var weak_matches: Array = result["weak_matches"]
+	var error: String = result.get("error", "")
+	if error != "":
+		_status_label.text = "Scan could not complete."
+		var err_item := _tree.create_item(root)
+		err_item.set_text(0, error)
+		err_item.set_selectable(0, false)
+		err_item.set_custom_color(0, Color(1.0, 0.5, 0.5))
+		return
 
-	_status_label.text = "Scanned %d candidate file(s) against %d text file(s): %d orphan(s), %d weak match(es)." % [
-		result["total_candidates"], result["total_text_files"], orphans.size(), weak_matches.size()
+	var orphans: Array = result["orphans"]
+	var roots: Array = result["roots"]
+	var dynamic_dirs: Array = result["dynamic_dirs"]
+	var truncated: Array = result["truncated_files"]
+
+	_status_label.text = "Reached %d of %d file(s) from %d entry point(s): %d orphan(s)." % [
+		result["reachable_count"], result["total_files"], roots.size(), orphans.size()
 	]
+
+	# Entry points first -- if these are wrong, every result below is wrong,
+	# so they're worth seeing before trusting anything else.
+	var roots_header := _tree.create_item(root)
+	roots_header.set_text(0, "ENTRY POINTS -- traversal started here (%d)" % roots.size())
+	roots_header.set_selectable(0, false)
+	roots_header.set_selectable(1, false)
+	roots_header.set_selectable(2, false)
+	roots_header.set_custom_color(0, Color(0.6, 0.85, 1.0))
+	for r in roots:
+		var rd: Dictionary = r
+		var item := _tree.create_item(root)
+		item.set_text(0, "  " + String(rd["path"]))
+		item.set_text(2, String(rd["kind"]))
+		item.set_metadata(0, String(rd["path"]))
 
 	if orphans.is_empty():
 		var none_item := _tree.create_item(root)
-		none_item.set_text(0, "No orphans found.")
+		none_item.set_text(0, "No orphans found -- every file is reachable.")
 		none_item.set_selectable(0, false)
 		none_item.set_selectable(1, false)
 		none_item.set_selectable(2, false)
 	else:
 		var orphans_header := _tree.create_item(root)
-		orphans_header.set_text(0, "ORPHANS -- no reference found (%d)" % orphans.size())
+		orphans_header.set_text(0, "ORPHANS -- never reached from any entry point (%d)" % orphans.size())
 		orphans_header.set_selectable(0, false)
 		orphans_header.set_selectable(1, false)
 		orphans_header.set_selectable(2, false)
-		orphans_header.set_custom_color(0, Color(1.0, 0.6, 0.5))
-
+		orphans_header.set_custom_color(0, Color(1.0, 0.5, 0.5))
 		for o in orphans:
-			var item := _tree.create_item(root)
-			item.set_text(0, o["path"])
-			item.set_text(1, _format_size(o["size"]))
-			item.set_text(2, "no path/uid/class_name/name match")
-			item.set_metadata(0, o["path"])
-			item.set_tooltip_text(0, "Double-click to open / reveal")
+			var od: Dictionary = o
+			var item2 := _tree.create_item(root)
+			item2.set_text(0, String(od["path"]))
+			item2.set_text(1, _format_size(int(od["size"])))
+			item2.set_text(2, "unreachable")
+			item2.set_custom_color(0, Color(1.0, 0.85, 0.3))
+			item2.set_metadata(0, String(od["path"]))
+			item2.set_tooltip_text(0, "Double-click to open / reveal")
 
-	if not weak_matches.is_empty():
-		var weak_header := _tree.create_item(root)
-		weak_header.set_text(0, "WEAK MATCHES -- only a bare-name match, verify manually (%d)" % weak_matches.size())
-		weak_header.set_selectable(0, false)
-		weak_header.set_selectable(1, false)
-		weak_header.set_selectable(2, false)
-		weak_header.set_custom_color(0, Color(1.0, 0.85, 0.3))
+	if not dynamic_dirs.is_empty():
+		var dyn_header := _tree.create_item(root)
+		dyn_header.set_text(0, "DIRECTORIES REFERENCED AS PATHS -- contents kept as live (%d)" % dynamic_dirs.size())
+		dyn_header.set_selectable(0, false)
+		dyn_header.set_selectable(1, false)
+		dyn_header.set_selectable(2, false)
+		dyn_header.set_custom_color(0, Color(1.0, 0.85, 0.3))
+		for d in dynamic_dirs:
+			var dd: Dictionary = d
+			var item3 := _tree.create_item(root)
+			item3.set_text(0, String(dd["dir"]))
+			item3.set_text(1, "%d files" % int(dd["file_count"]))
+			item3.set_text(2, "referenced in " + String(dd["referenced_in"]))
+			item3.set_metadata(0, String(dd["referenced_in"]))
 
-		for w in weak_matches:
-			var item := _tree.create_item(root)
-			item.set_text(0, w["path"])
-			item.set_text(2, "name matched in %s" % w["matched_in"])
-			item.set_metadata(0, w["path"])
-			item.set_tooltip_text(0, "Double-click to open / reveal")
+	if not truncated.is_empty():
+		var trunc_header := _tree.create_item(root)
+		trunc_header.set_text(0, "READ-TRUNCATED -- too large to read fully (%d)" % truncated.size())
+		trunc_header.set_selectable(0, false)
+		trunc_header.set_selectable(1, false)
+		trunc_header.set_selectable(2, false)
+		trunc_header.set_custom_color(0, Color(1.0, 0.85, 0.3))
+		for t in truncated:
+			var item4 := _tree.create_item(root)
+			item4.set_text(0, String(t))
+			item4.set_text(2, "references past the cap were not seen")
+			item4.set_metadata(0, String(t))
+
+	var unresolved_refs: Array = result.get("unresolved_refs", [])
+	if not unresolved_refs.is_empty():
+		var unres_header := _tree.create_item(root)
+		unres_header.set_text(0, "UNRESOLVED REFERENCES -- seen but not matched to a file (%d)" % unresolved_refs.size())
+		unres_header.set_text(2, "likely cause of false orphans")
+		unres_header.set_selectable(0, false)
+		unres_header.set_selectable(1, false)
+		unres_header.set_selectable(2, false)
+		unres_header.set_custom_color(0, Color(0.325, 0.663, 0.949, 1.0))
+		unres_header.set_collapsed(true)
+		for u in unresolved_refs:
+			var ud: Dictionary = u
+			var uitem := _tree.create_item(unres_header)
+			uitem.set_text(0, String(ud["reference"]))
+			uitem.set_text(2, "in " + String(ud["in_file"]))
+			uitem.set_metadata(0, String(ud["in_file"]))
+
+	# The reference graph: every parsed file and what it was found to point
+	# at. This is what makes a wrong result diagnosable -- expand the parent
+	# that should have referenced a file and see whether it actually did.
+	var graph: Dictionary = result.get("graph", {})
+	if not graph.is_empty():
+		var graph_header := _tree.create_item(root)
+		graph_header.set_text(0, "REFERENCE GRAPH -- what each parsed file points at (%d)" % graph.size())
+		graph_header.set_text(2, "expand to inspect")
+		graph_header.set_selectable(0, false)
+		graph_header.set_selectable(1, false)
+		graph_header.set_selectable(2, false)
+		graph_header.set_custom_color(0, Color(0.7, 0.7, 0.7))
+		graph_header.set_collapsed(true)
+
+		var graph_keys: Array = graph.keys()
+		graph_keys.sort()
+		for gk in graph_keys:
+			var parent_path: String = gk
+			var refs: Array = graph[parent_path]
+			var parent_item := _tree.create_item(graph_header)
+			parent_item.set_text(0, parent_path)
+			parent_item.set_text(1, "%d refs" % refs.size())
+			parent_item.set_metadata(0, parent_path)
+			parent_item.set_collapsed(true)
+			for rf in refs:
+				var child_item := _tree.create_item(parent_item)
+				child_item.set_text(0, "  -> " + String(rf))
+				child_item.set_metadata(0, String(rf))
 
 
 func _on_item_activated() -> void:
@@ -166,12 +251,10 @@ func _open_path(path: String) -> void:
 		if script:
 			EditorInterface.edit_script(script, 0, 0, true)
 			return
-	elif ext == "tscn":
+	elif ext == "tscn" or ext == "scn":
 		EditorInterface.open_scene_from_path(path)
 		return
 
-	# Generic fallback for images/audio/models/.tres/etc: reveal in the dock
-	# and try to show it in the Inspector too.
 	EditorInterface.get_file_system_dock().navigate_to_path(path)
 	var res := ResourceLoader.load(path)
 	if res:
