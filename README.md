@@ -1,3 +1,13 @@
+## GOTO
+https://github.com/Dr4kzor/Godot-Dependency-Atlas
+# NOW HAS 3D Dependencie view!
+
+
+
+# Repo discontinued as https://github.com/Dr4kzor/Godot-Dependency-Atlas its the sucessor
+#
+#
+#
 ## 2 Addons that will help you refractor your Godot code.
 # Disclamer this was all coded acording to my prompts with claude AI with some manual fixes 
 
